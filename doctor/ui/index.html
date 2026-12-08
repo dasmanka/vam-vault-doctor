@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>VaM Vault Doctor &amp; FrameGuard</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark">VD</div>
+        <div>
+          <h1 data-i18n="app_title">VaM Vault Doctor &amp; FrameGuard</h1>
+          <p class="subtitle" data-i18n="app_subtitle">Library Integrity, .VAR Dependency Resolver, VRAM Texture Optimizer &amp; VR Profiler</p>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <span id="licenseBadge" class="badge badge-free">FREE CORE</span>
+        <div class="lang-switch" role="group" aria-label="Language">
+          <button id="langEn" class="btn btn-sm active" type="button">EN</button>
+          <button id="langRu" class="btn btn-sm" type="button">RU</button>
+        </div>
+      </div>
+    </header>
+
+    <section class="path-bar card">
+      <div class="path-input-group">
+        <label for="vamDirInput" data-i18n="vam_dir_label">Virt-A-Mate Directory</label>
+        <input id="vamDirInput" type="text" placeholder="C:\Games\VaM_1.22" autocomplete="off" />
+      </div>
+      <div class="path-buttons">
+        <button id="btnScan" class="btn btn-primary" type="button" data-i18n="btn_scan">Scan Library</button>
+        <button id="btnDemo" class="btn btn-secondary" type="button" data-i18n="btn_demo">Create Demo Sandbox Folder</button>
+      </div>
+    </section>
+
+    <div id="toastArea" class="toast-area" aria-live="polite"></div>
+
+    <nav class="tabs" role="tablist">
+      <button class="tab active" data-tab="summary" type="button" data-i18n="tab_summary">Summary</button>
+      <button class="tab" data-tab="duplicates" type="button" data-i18n="tab_duplicates">Duplicates</button>
+      <button class="tab" data-tab="missing" type="button" data-i18n="tab_missing">Missing &amp; Scenes</button>
+      <button class="tab" data-tab="vram" type="button" data-i18n="tab_vram">VRAM Audit</button>
+      <button class="tab" data-tab="plugin" type="button" data-i18n="tab_plugin">FrameGuard Plugin</button>
+      <button class="tab" data-tab="pro" type="button" data-i18n="tab_pro">Pro Key</button>
+    </nav>
+
+    <main class="panels">
+      <!-- TAB: SUMMARY -->
+      <section id="panel-summary" class="panel active">
+        <div class="kpi-grid" id="kpiGrid">
+          <div class="kpi card"><span class="kpi-label" data-i18n="kpi_vars">Total .VAR Packages</span><strong id="kpiTotalVars">—</strong></div>
+          <div class="kpi card"><span class="kpi-label" data-i18n="kpi_dups">Obsolete Duplicates</span><strong id="kpiObsolete">—</strong></div>
+          <div class="kpi card"><span class="kpi-label" data-i18n="kpi_missing">Missing Dependencies</span><strong id="kpiMissing">—</strong></div>
+          <div class="kpi card"><span class="kpi-label" data-i18n="kpi_vram">Savable VRAM</span><strong id="kpiVram">—</strong></div>
+        </div>
+
+        <div class="two-col">
+          <div class="card">
+            <h2 data-i18n="safety_title">100% Non-Destructive Safety &amp; 1-Click Rollback</h2>
+            <p class="muted" data-i18n="safety_desc">
+              VaM Vault Doctor never permanently deletes user .var files. Every quarantine, scene remap, or texture repack writes a backup manifest to _VaMVaultDoctor_Backup/.
+            </p>
+            <div id="backupList" class="list-box"></div>
+          </div>
+          <div class="card">
+            <h2 data-i18n="corrupted_title">Corrupted / Unreadable .VAR Archives</h2>
+            <p class="muted" data-i18n="corrupted_desc">Incomplete downloads or malformed ZIP headers detected safely without crashing the scan.</p>
+            <div id="corruptedList" class="list-box"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB: DUPLICATES -->
+      <section id="panel-duplicates" class="panel">
+        <div class="panel-header card">
+          <div>
+            <h2 data-i18n="dup_title">Duplicate Version Finder &amp; Safe Quarantine</h2>
+            <p class="muted" data-i18n="dup_desc">Identify older package revisions and move them safely into _VaMVaultDoctor_Quarantine/ with 1-click rollback.</p>
+          </div>
+          <div class="action-row">
+            <button id="btnSelectAllDups" class="btn btn-secondary btn-sm" type="button" data-i18n="btn_select_all">Select All Obsolete</button>
+            <button id="btnQuarantineDups" class="btn btn-pro" type="button" data-i18n="btn_quarantine_pro">Quarantine Selected (PRO)</button>
+          </div>
+        </div>
+        <div id="duplicatesTable" class="card table-wrap"></div>
+
+        <div class="panel-header card" style="margin-top: 16px;">
+          <div>
+            <h3 data-i18n="orphans_title">Unreferenced Orphan Packages</h3>
+            <p class="muted" data-i18n="orphans_desc">Asset packages with no scenes that are not required by any other scanned .var.</p>
+          </div>
+          <button id="btnQuarantineOrphans" class="btn btn-pro btn-sm" type="button" data-i18n="btn_quarantine_orphans">Quarantine Checked Orphans (PRO)</button>
+        </div>
+        <div id="orphansTable" class="card table-wrap"></div>
+      </section>
+
+      <!-- TAB: MISSING & SCENES -->
+      <section id="panel-missing" class="panel">
+        <div class="card">
+          <h2 data-i18n="missing_title">Missing .VAR Dependency Graph</h2>
+          <p class="muted" data-i18n="missing_desc">Missing dependencies across AddonPackages with direct VaM Hub search links and locally installed alternative versions.</p>
+          <div id="missingTable" class="table-wrap"></div>
+        </div>
+
+        <div class="card" style="margin-top: 16px;">
+          <div class="panel-header-inline">
+            <div>
+              <h2 data-i18n="scenes_title">Scene (.json) Auto-Remapper</h2>
+              <p class="muted" data-i18n="scenes_desc">Repoint broken .var version strings inside Saves/scene/*.json to your installed versions with automatic backup.</p>
+            </div>
+            <div class="action-row">
+              <select id="remapModeSelect" class="select-input">
+                <option value="installed_latest" data-i18n="mode_exact">Installed Highest Version (e.g. .5)</option>
+                <option value="latest" data-i18n="mode_latest">Generic .latest Alias</option>
+              </select>
+              <button id="btnRemapScenes" class="btn btn-pro" type="button" data-i18n="btn_remap_pro">Auto-Remap Selected Scenes (PRO)</button>
+            </div>
+          </div>
+          <div id="scenesTable" class="table-wrap"></div>
+        </div>
+      </section>
+
+      <!-- TAB: VRAM AUDIT -->
+      <section id="panel-vram" class="panel">
+        <div class="panel-header card">
+          <div>
+            <h2 data-i18n="vram_title">VRAM Bloat Audit &amp; Safe Batch Texture Optimizer</h2>
+            <p class="muted" data-i18n="vram_desc">Detects 4K/8K textures (&gt;2048px or &gt;4MB) inside .var archives and downscales them with LANCZOS while backing up originals.</p>
+          </div>
+          <div class="action-row">
+            <select id="vramBudgetSelect" class="select-input">
+              <option value="2048">2048 px (Balanced / RTX 3060-4070)</option>
+              <option value="1024">1024 px (Quest 3 / 8GB VRAM)</option>
+            </select>
+            <label class="checkbox-inline">
+              <input id="safeNormalsCheck" type="checkbox" checked />
+              <span data-i18n="safe_normals">Safe Normals / Alpha</span>
+            </label>
+            <button id="btnOptimizeVram" class="btn btn-pro" type="button" data-i18n="btn_optimize_pro">Optimize Selected .VARs (PRO)</button>
+          </div>
+        </div>
+        <div id="vramTable" class="card table-wrap"></div>
+      </section>
+
+      <!-- TAB: PLUGIN -->
+      <section id="panel-plugin" class="panel">
+        <div class="card">
+          <div class="panel-header-inline">
+            <div>
+              <h2 data-i18n="plugin_title">FrameGuardHUD.cs — In-VR Frame Profiler &amp; Preset Switcher</h2>
+              <p class="muted" data-i18n="plugin_desc">Lightweight MVRScript C# plugin (no BepInEx required). Shows FPS, frame-time (ms), GPU/CPU budget, active atoms, and switches Quest 3 / Balanced / Ultra presets in 1 click.</p>
+            </div>
+            <div class="action-row">
+              <button id="btnInstallPlugin" class="btn btn-primary" type="button" data-i18n="btn_install_plugin">Install Plugin (1-Click)</button>
+              <button id="btnUninstallPlugin" class="btn btn-secondary" type="button" data-i18n="btn_uninstall_plugin">Uninstall Plugin</button>
+            </div>
+          </div>
+          <div id="pluginStatusBox" class="status-box"></div>
+          <div class="preset-grid">
+            <div class="preset-card"><strong>Quest 3 72Hz Smooth</strong><p class="muted">Pixel Lights: 2, MSAA: 2x, Physics: 72Hz, Soft Shadows Off</p></div>
+            <div class="preset-card"><strong>Quest 3 90Hz Smooth</strong><p class="muted">Pixel Lights: 2, MSAA: 2x, Physics: 90Hz, Balanced Shadows</p></div>
+            <div class="preset-card"><strong>Balanced VR / Desktop</strong><p class="muted">Pixel Lights: 4, MSAA: 4x, Physics: 90Hz, Hard/Soft Shadows</p></div>
+            <div class="preset-card"><strong>Desktop Ultra</strong><p class="muted">Pixel Lights: 8, MSAA: 4x, Physics: 90Hz, High Shadow Quality</p></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB: PRO KEY -->
+      <section id="panel-pro" class="panel">
+        <div class="two-col">
+          <div class="card">
+            <h2 data-i18n="pro_activate_title">Offline Pro License Activation (Ed25519)</h2>
+            <p class="muted" data-i18n="pro_activate_desc">Paste your VAM-... license key below. Verification happens 100% locally offline via Ed25519 cryptography.</p>
+            <div class="key-form">
+              <input id="licenseKeyInput" type="text" placeholder="VAM-..." autocomplete="off" />
+              <div class="action-row">
+                <button id="btnActivateKey" class="btn btn-primary" type="button" data-i18n="btn_activate">Activate Offline</button>
+                <button id="btnClearKey" class="btn btn-secondary btn-sm" type="button" data-i18n="btn_clear_key">Clear Key</button>
+              </div>
+            </div>
+            <div id="licenseDetailBox" class="status-box"></div>
+          </div>
+
+          <div class="card">
+            <h2 data-i18n="pro_buy_title">Upgrade to Pro Lifetime</h2>
+            <p class="muted" data-i18n="pro_buy_desc">Unlocks 1-Click Safe Quarantine, Scene Auto-Remapper, Batch 4K-&gt;2K/1K VRAM Texture Optimizer &amp; Pro VR Presets.</p>
+            <div class="pricing-row">
+              <div class="price-pill"><strong>$8.99 / 590 ₽</strong><span>Early Bird Lifetime</span></div>
+              <div class="price-pill"><strong>$12.99 / 890 ₽</strong><span>Standard Pro Lifetime</span></div>
+            </div>
+            <div class="checkout-stack">
+              <a id="btnTelegramBuy" class="btn btn-primary" href="https://t.me/dasmanka_tools_bot?start=buy_vam_pro" target="_blank" rel="noopener noreferrer" data-i18n="btn_buy_tg">Buy via Telegram Bot (Robokassa / USDT-TON / CryptoBot)</a>
+              <div class="checkout-inline">
+                <select id="checkoutSku" class="select-input">
+                  <option value="vam_pro_eb">Early Bird ($8.99 / 590 ₽)</option>
+                  <option value="vam_pro">Pro Lifetime ($12.99 / 890 ₽)</option>
+                </select>
+                <input id="checkoutEmail" type="email" placeholder="Email for receipt &amp; key (optional)" />
+              </div>
+              <div class="action-row">
+                <button id="btnCheckoutLava" class="btn btn-pro" type="button" data-i18n="btn_buy_lava">Global Checkout (Cards / PayPal / Apple Pay)</button>
+                <button id="btnCheckoutRobokassa" class="btn btn-secondary" type="button" data-i18n="btn_buy_rk">RF Checkout (Robokassa / SBP)</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+  <script src="/static/app.js"></script>
+</body>
+</html>

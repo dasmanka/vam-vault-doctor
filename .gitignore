@@ -1,0 +1,13 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+data/
+demo_sandbox/
+dist/
+build/
+*.egg-info/
+.DS_Store
+Thumbs.db
+PROGRESS.md
+launch_kit/
