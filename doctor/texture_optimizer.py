@@ -15,11 +15,11 @@ from PIL import Image, UnidentifiedImageError
 
 from doctor.config import BACKUP_DIR_NAME, QUARANTINE_DIR_NAME
 from doctor.quarantine import get_backup_root, make_batch_id, write_manifest
-from doctor.var_scanner import resolve_addon_packages_dir
+from doctor.var_scanner import resolve_addon_packages_dir, resolve_vam_root
 
 _IMAGE_EXTS = {".png", ".jpg", ".jpeg"}
 _SAFE_NORMAL_RE = re.compile(
-    r"(^|[_\-./\s])(normal|norm|nrm|bump|height|disp|alpha|opacity|mask|roughness|metal|spec)([_\-./\s]|$)",
+    r"(^|[_\-./\s])(normal|norm|nrm|nm|n|bump|height|disp|displacement|alpha|opacity|mask|cutout|trans|transparency|rough|roughness|gloss|glossiness|metal|metallic|spec|specular|ao|occ|occlusion|cavity|emissive|sss|subdermal|decal)([_\-./\s]|$)",
     re.IGNORECASE,
 )
 _EXCLUDED_DIRS = {BACKUP_DIR_NAME.lower(), QUARANTINE_DIR_NAME.lower()}
@@ -53,7 +53,7 @@ def audit_vram_bloat(
     min_file_bytes: int = 4 * 1024 * 1024,
 ) -> dict[str, Any]:
     """Scan `.var` archives for oversized 4K/8K or >4MB textures without unpacking to disk."""
-    root = Path(vam_dir).resolve()
+    root = resolve_vam_root(vam_dir)
     addon_dir = resolve_addon_packages_dir(root)
     if not addon_dir.is_dir():
         raise FileNotFoundError(f"AddonPackages directory not found: {addon_dir}")
@@ -162,7 +162,15 @@ def _downscale_image_bytes(
             return raw_bytes, False, (orig_w, orig_h), (orig_w, orig_h)
 
         new_w, new_h = _scaled_dimensions(orig_w, orig_h, max_dim)
-        resized = img.resize((new_w, new_h), Image.Resampling.LANCZOS)
+        if img.mode.startswith("I;16") or img.mode == "I" or img.mode == "F":
+            # Never degrade 16-bit/float displacement/height maps.
+            return raw_bytes, False, (orig_w, orig_h), (orig_w, orig_h)
+        work = img
+        if work.mode == "P":
+            work = work.convert("RGBA" if "transparency" in work.info else "RGB")
+        elif work.mode == "LA":
+            work = work.convert("RGBA")
+        resized = work.resize((new_w, new_h), Image.Resampling.LANCZOS)
         buf = io.BytesIO()
         if ext == ".png":
             resized.save(buf, format="PNG", optimize=True)
@@ -182,7 +190,7 @@ def optimize_var_textures(
     jpeg_quality: int = 90,
 ) -> dict[str, Any]:
     """Pro: Downscale oversized textures inside selected `.var` archives with full backup."""
-    root = Path(vam_dir).resolve()
+    root = resolve_vam_root(vam_dir)
     addon_dir = resolve_addon_packages_dir(root).resolve()
     if not addon_dir.is_dir():
         raise FileNotFoundError(f"AddonPackages directory not found: {addon_dir}")
@@ -198,121 +206,128 @@ def optimize_var_textures(
     total_vram_saved = 0
     total_disk_saved = 0
 
-    for rel in rel_paths:
-        clean_rel = rel.replace("\\", "/").lstrip("/")
-        src = (addon_dir / clean_rel).resolve()
-        try:
-            src.relative_to(addon_dir)
-        except ValueError:
-            errors.append({"rel_path": rel, "error": "Path escapes AddonPackages"})
-            continue
-        if not src.is_file() or src.suffix.lower() != ".var":
-            errors.append({"rel_path": rel, "error": "File not found or not a .var archive"})
-            continue
+    try:
+        for rel in rel_paths:
+            clean_rel = rel.replace("\\", "/").lstrip("/")
+            src = (addon_dir / clean_rel).resolve()
+            try:
+                src.relative_to(addon_dir)
+            except ValueError:
+                errors.append({"rel_path": rel, "error": "Path escapes AddonPackages"})
+                continue
+            if not src.is_file() or src.suffix.lower() != ".var":
+                errors.append({"rel_path": rel, "error": "File not found or not a .var archive"})
+                continue
 
-        orig_var_size = src.stat().st_size
-        tmp_zip = src.with_suffix(".var.tmp")
-        resized_in_var: list[dict[str, Any]] = []
-        var_vram_saved = 0
+            orig_var_size = src.stat().st_size
+            tmp_zip = src.parent / f".{src.name}.opt_{os.getpid()}.tmp"
+            resized_in_var: list[dict[str, Any]] = []
+            var_vram_saved = 0
 
-        try:
-            with zipfile.ZipFile(src, "r") as zin, zipfile.ZipFile(
-                tmp_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6
-            ) as zout:
-                for info in zin.infolist():
-                    if info.is_dir():
-                        zout.writestr(info, b"")
-                        continue
-                    data = zin.read(info.filename)
-                    ext = Path(info.filename).suffix.lower()
-                    should_try = ext in _IMAGE_EXTS and not (safe_normals and is_protected_map(info.filename))
-                    if should_try:
-                        try:
-                            new_data, changed, (ow, oh), (nw, nh) = _downscale_image_bytes(
-                                data, ext, target_dim, jpeg_quality=jpeg_quality
-                            )
-                        except (UnidentifiedImageError, OSError, ValueError):
-                            changed = False
-                            new_data = data
-                            ow = oh = nw = nh = 0
-                        if changed:
-                            data = new_data
-                            saved_v = max(0, estimate_vram_bytes(ow, oh) - estimate_vram_bytes(nw, nh))
-                            var_vram_saved += saved_v
-                            resized_in_var.append(
-                                {
-                                    "member": info.filename,
-                                    "from": f"{ow}x{oh}",
-                                    "to": f"{nw}x{nh}",
-                                    "vram_saved_bytes": saved_v,
-                                }
-                            )
-                    out_info = zipfile.ZipInfo(filename=info.filename, date_time=info.date_time)
-                    out_info.compress_type = info.compress_type
-                    zout.writestr(out_info, data)
-        except Exception as exc:
-            if tmp_zip.exists():
+            try:
+                with zipfile.ZipFile(src, "r") as zin, zipfile.ZipFile(
+                    tmp_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6
+                ) as zout:
+                    for info in zin.infolist():
+                        if info.is_dir():
+                            zout.writestr(info, b"")
+                            continue
+                        data = zin.read(info.filename)
+                        ext = Path(info.filename).suffix.lower()
+                        should_try = ext in _IMAGE_EXTS and not (safe_normals and is_protected_map(info.filename))
+                        if should_try:
+                            try:
+                                new_data, changed, (ow, oh), (nw, nh) = _downscale_image_bytes(
+                                    data, ext, target_dim, jpeg_quality=jpeg_quality
+                                )
+                            except (UnidentifiedImageError, OSError, ValueError):
+                                changed = False
+                                new_data = data
+                                ow = oh = nw = nh = 0
+                            if changed:
+                                data = new_data
+                                saved_v = max(0, estimate_vram_bytes(ow, oh) - estimate_vram_bytes(nw, nh))
+                                var_vram_saved += saved_v
+                                resized_in_var.append(
+                                    {
+                                        "member": info.filename,
+                                        "from": f"{ow}x{oh}",
+                                        "to": f"{nw}x{nh}",
+                                        "vram_saved_bytes": saved_v,
+                                    }
+                                )
+                        out_info = zipfile.ZipInfo(filename=info.filename, date_time=info.date_time)
+                        out_info.compress_type = info.compress_type
+                        zout.writestr(out_info, data)
+
+                if not resized_in_var:
+                    tmp_zip.unlink(missing_ok=True)
+                    optimized_results.append(
+                        {
+                            "rel_path": clean_rel,
+                            "resized_count": 0,
+                            "vram_saved_bytes": 0,
+                            "disk_saved_bytes": 0,
+                            "details": [],
+                        }
+                    )
+                    continue
+
+                # Mandatory ZIP integrity verification before touching original .var
+                with zipfile.ZipFile(tmp_zip, "r") as zcheck:
+                    bad_member = zcheck.testzip()
+                    if bad_member is not None:
+                        raise zipfile.BadZipFile(f"Repacked archive failed CRC check on {bad_member}")
+
+                backup_dst = backup_batch_dir / "AddonPackages" / clean_rel
+                backup_dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(str(src), str(backup_dst))
+                os.replace(str(tmp_zip), str(src))
+            except Exception as exc:
                 tmp_zip.unlink(missing_ok=True)
-            errors.append({"rel_path": clean_rel, "error": f"{type(exc).__name__}: {exc}"})
-            continue
+                errors.append({"rel_path": clean_rel, "error": f"{type(exc).__name__}: {exc}"})
+                continue
 
-        if not resized_in_var:
-            tmp_zip.unlink(missing_ok=True)
+            new_var_size = src.stat().st_size
+            disk_saved = max(0, orig_var_size - new_var_size)
+            total_textures_resized += len(resized_in_var)
+            total_vram_saved += var_vram_saved
+            total_disk_saved += disk_saved
+
+            entries.append(
+                {
+                    "action": "copy",
+                    "rel_path": clean_rel,
+                    "original_path": str(src),
+                    "stored_path": str(backup_dst),
+                    "orig_size_bytes": orig_var_size,
+                    "new_size_bytes": new_var_size,
+                }
+            )
             optimized_results.append(
                 {
                     "rel_path": clean_rel,
-                    "resized_count": 0,
-                    "vram_saved_bytes": 0,
-                    "disk_saved_bytes": 0,
-                    "details": [],
+                    "resized_count": len(resized_in_var),
+                    "vram_saved_bytes": var_vram_saved,
+                    "disk_saved_bytes": disk_saved,
+                    "details": resized_in_var,
                 }
             )
-            continue
-
-        backup_dst = backup_batch_dir / "AddonPackages" / clean_rel
-        backup_dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(str(src), str(backup_dst))
-        os.replace(str(tmp_zip), str(src))
-
-        new_var_size = src.stat().st_size
-        disk_saved = max(0, orig_var_size - new_var_size)
-        total_textures_resized += len(resized_in_var)
-        total_vram_saved += var_vram_saved
-        total_disk_saved += disk_saved
-
-        entries.append(
-            {
-                "action": "copy",
-                "rel_path": clean_rel,
-                "original_path": str(src),
-                "stored_path": str(backup_dst),
-                "orig_size_bytes": orig_var_size,
-                "new_size_bytes": new_var_size,
-            }
-        )
-        optimized_results.append(
-            {
-                "rel_path": clean_rel,
-                "resized_count": len(resized_in_var),
-                "vram_saved_bytes": var_vram_saved,
-                "disk_saved_bytes": disk_saved,
-                "details": resized_in_var,
-            }
-        )
-
-    manifest = {
-        "batch_id": batch_id,
-        "operation": "vram_optimize",
-        "max_dim": target_dim,
-        "safe_normals": safe_normals,
-        "created_at_utc": datetime.now(timezone.utc).isoformat(),
-        "vam_dir": str(root),
-        "rolled_back": False,
-        "total_textures_resized": total_textures_resized,
-        "total_vram_saved_bytes": total_vram_saved,
-        "entries": entries,
-    }
-    manifest_path = write_manifest(backup_batch_dir, manifest)
+    finally:
+        manifest = {
+            "batch_id": batch_id,
+            "operation": "vram_optimize",
+            "max_dim": target_dim,
+            "safe_normals": safe_normals,
+            "created_at_utc": datetime.now(timezone.utc).isoformat(),
+            "vam_dir": str(root),
+            "rolled_back": False,
+            "total_textures_resized": total_textures_resized,
+            "total_vram_saved_bytes": total_vram_saved,
+            "entries": entries,
+            "errors": errors,
+        }
+        manifest_path = write_manifest(backup_batch_dir, manifest)
     return {
         "batch_id": batch_id,
         "manifest_path": str(manifest_path),

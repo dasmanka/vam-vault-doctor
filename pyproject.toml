@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "vam-vault-doctor"
-version = "1.0.0"
+version = "1.0.1"
 description = "Library Integrity, .VAR Dependency Resolver, VRAM Texture Optimizer & VR Frame Profiler for Virt-A-Mate"
 readme = "README.md"
 requires-python = ">=3.10"

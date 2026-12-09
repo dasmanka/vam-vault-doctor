@@ -7,7 +7,7 @@ from typing import Any
 
 import httpx
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -32,15 +32,45 @@ from doctor.plugin_installer import (
 )
 from doctor.quarantine import list_rollback_batches, quarantine_vars, rollback_batch
 from doctor.texture_optimizer import audit_vram_bloat, optimize_var_textures
-from doctor.var_scanner import scan_vam_library
+from doctor.var_scanner import resolve_vam_root, scan_vam_library
 
 UI_DIR = Path(__file__).resolve().parent / "ui"
+_ALLOWED_LOCAL_ORIGINS = {
+    f"http://{LOCAL_WEBUI_HOST}:{LOCAL_WEBUI_PORT}",
+    f"http://localhost:{LOCAL_WEBUI_PORT}",
+    "http://testserver",
+}
+
+
+class LocalOriginCSRFMiddleware:
+    """Pure ASGI guard blocking cross-origin browser POST/PUT/DELETE requests to localhost API."""
+
+    def __init__(self, asgi_app: Any) -> None:
+        self.app = asgi_app
+
+    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+        if scope.get("type") == "http" and scope.get("method", "").upper() in ("POST", "PUT", "PATCH", "DELETE"):
+            origin = ""
+            for k, v in scope.get("headers") or ():
+                if k.lower() == b"origin":
+                    origin = v.decode("latin1").strip().rstrip("/")
+                    break
+            if origin and origin.lower() not in _ALLOWED_LOCAL_ORIGINS:
+                resp = JSONResponse(
+                    {"detail": "Cross-origin requests to local VaM Vault Doctor API are forbidden."},
+                    status_code=403,
+                )
+                await resp(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
+
 
 app = FastAPI(
     title="VaM Vault Doctor & FrameGuard",
     version=__version__,
     description="Library Integrity, .VAR Dependency Resolver, VRAM Texture Optimizer & VR Frame Profiler",
 )
+app.add_middleware(LocalOriginCSRFMiddleware)
 
 if UI_DIR.is_dir():
     app.mount("/static", StaticFiles(directory=str(UI_DIR)), name="static")
@@ -214,7 +244,7 @@ def api_scan_library(req: ScanRequest) -> dict[str, Any]:
     vam_dir = _resolve_vam_dir(req.vam_dir)
     try:
         lib = scan_vam_library(vam_dir)
-        scenes = analyze_scene_dependencies(vam_dir, target_mode=req.target_mode)
+        scenes = analyze_scene_dependencies(vam_dir, target_mode=req.target_mode, library_scan=lib)
         vram = audit_vram_bloat(vam_dir, max_dim_threshold=req.max_dim_threshold)
         plugin = get_plugin_status(vam_dir)
         backups = list_rollback_batches(vam_dir)

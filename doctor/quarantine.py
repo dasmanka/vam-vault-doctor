@@ -10,13 +10,14 @@ Strict safety guarantees:
 from __future__ import annotations
 
 import json
+import os
 import shutil
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from doctor.config import BACKUP_DIR_NAME, QUARANTINE_DIR_NAME
-from doctor.var_scanner import resolve_addon_packages_dir
+from doctor.var_scanner import resolve_addon_packages_dir, resolve_vam_root
 
 
 def make_batch_id(operation: str) -> str:
@@ -26,20 +27,22 @@ def make_batch_id(operation: str) -> str:
 
 
 def get_backup_root(vam_dir: Path | str) -> Path:
-    return Path(vam_dir) / BACKUP_DIR_NAME
+    return resolve_vam_root(vam_dir) / BACKUP_DIR_NAME
 
 
 def get_quarantine_root(vam_dir: Path | str) -> Path:
-    return Path(vam_dir) / QUARANTINE_DIR_NAME
+    return resolve_vam_root(vam_dir) / QUARANTINE_DIR_NAME
 
 
 def write_manifest(backup_batch_dir: Path, manifest: dict[str, Any]) -> Path:
     backup_batch_dir.mkdir(parents=True, exist_ok=True)
     manifest_path = backup_batch_dir / "manifest.json"
-    manifest_path.write_text(
+    tmp_path = backup_batch_dir / "manifest.json.tmp"
+    tmp_path.write_text(
         json.dumps(manifest, indent=2, ensure_ascii=False) + "\n",
         encoding="utf-8",
     )
+    os.replace(str(tmp_path), str(manifest_path))
     return manifest_path
 
 
@@ -59,7 +62,7 @@ def quarantine_vars(
     reason: str = "duplicate_or_orphan",
 ) -> dict[str, Any]:
     """Safely move selected AddonPackages `.var` files into `_VaMVaultDoctor_Quarantine/`."""
-    root = Path(vam_dir).resolve()
+    root = resolve_vam_root(vam_dir)
     addon_dir = resolve_addon_packages_dir(root).resolve()
     if not addon_dir.is_dir():
         raise FileNotFoundError(f"AddonPackages directory not found: {addon_dir}")
@@ -70,48 +73,59 @@ def quarantine_vars(
 
     moved_entries: list[dict[str, Any]] = []
     skipped: list[dict[str, str]] = []
+    errors: list[dict[str, str]] = []
     total_bytes = 0
 
-    for rel in rel_paths:
-        clean_rel = rel.replace("\\", "/").lstrip("/")
-        src = (addon_dir / clean_rel).resolve()
-        try:
-            _ensure_within(src, addon_dir)
-        except ValueError as exc:
-            skipped.append({"rel_path": rel, "error": str(exc)})
-            continue
+    try:
+        for rel in rel_paths:
+            clean_rel = rel.replace("\\", "/").lstrip("/")
+            src = (addon_dir / clean_rel).resolve()
+            try:
+                _ensure_within(src, addon_dir)
+            except ValueError as exc:
+                skipped.append({"rel_path": rel, "error": str(exc)})
+                continue
 
-        if not src.is_file() or src.suffix.lower() != ".var":
-            skipped.append({"rel_path": rel, "error": "File not found or not a .var archive"})
-            continue
+            if not src.is_file() or src.suffix.lower() != ".var":
+                skipped.append({"rel_path": rel, "error": "File not found or not a .var archive"})
+                continue
 
-        size = src.stat().st_size
-        dst = quarantine_batch_dir / clean_rel
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(src), str(dst))
-        total_bytes += size
-        moved_entries.append(
-            {
-                "action": "move",
-                "rel_path": clean_rel,
-                "original_path": str(src),
-                "stored_path": str(dst),
-                "size_bytes": size,
-            }
-        )
+            try:
+                size = src.stat().st_size
+                dst = quarantine_batch_dir / clean_rel
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(src), str(dst))
+            except OSError as exc:
+                err_item = {"rel_path": clean_rel, "error": f"Locked or inaccessible file: {exc}"}
+                skipped.append(err_item)
+                errors.append(err_item)
+                continue
 
-    manifest = {
-        "batch_id": batch_id,
-        "operation": "quarantine",
-        "reason": reason,
-        "created_at_utc": datetime.now(timezone.utc).isoformat(),
-        "vam_dir": str(root),
-        "rolled_back": False,
-        "total_bytes": total_bytes,
-        "entries": moved_entries,
-        "skipped": skipped,
-    }
-    manifest_path = write_manifest(backup_batch_dir, manifest)
+            total_bytes += size
+            moved_entries.append(
+                {
+                    "action": "move",
+                    "rel_path": clean_rel,
+                    "original_path": str(src),
+                    "stored_path": str(dst),
+                    "size_bytes": size,
+                }
+            )
+    finally:
+        manifest = {
+            "batch_id": batch_id,
+            "operation": "quarantine",
+            "reason": reason,
+            "created_at_utc": datetime.now(timezone.utc).isoformat(),
+            "vam_dir": str(root),
+            "rolled_back": False,
+            "total_bytes": total_bytes,
+            "entries": moved_entries,
+            "skipped": skipped,
+            "errors": errors,
+        }
+        manifest_path = write_manifest(backup_batch_dir, manifest)
+
     manifest["manifest_path"] = str(manifest_path)
     return manifest
 
@@ -135,8 +149,9 @@ def list_rollback_batches(vam_dir: Path | str) -> list[dict[str, Any]]:
 
 def rollback_batch(vam_dir: Path | str, batch_id: str) -> dict[str, Any]:
     """Restore all files modified or quarantined in a recorded backup batch."""
-    root = Path(vam_dir).resolve()
+    root = resolve_vam_root(vam_dir)
     backup_root = get_backup_root(root).resolve()
+    quarantine_root = get_quarantine_root(root).resolve()
     manifest_path = (backup_root / batch_id / "manifest.json").resolve()
     _ensure_within(manifest_path, backup_root)
     if not manifest_path.is_file():
@@ -155,18 +170,41 @@ def rollback_batch(vam_dir: Path | str, batch_id: str) -> dict[str, Any]:
     restored: list[str] = []
     errors: list[dict[str, str]] = []
     for entry in manifest.get("entries", []):
-        orig = Path(entry["original_path"])
-        stored = Path(entry["stored_path"])
+        orig = Path(entry["original_path"]).resolve()
+        stored = Path(entry["stored_path"]).resolve()
         action = entry.get("action", "copy")
+        try:
+            _ensure_within(orig, root)
+            allowed_stored_root = quarantine_root if action == "move" and str(stored).startswith(str(quarantine_root)) else backup_root
+            _ensure_within(stored, allowed_stored_root)
+        except ValueError as exc:
+            errors.append({"path": str(orig), "error": str(exc)})
+            continue
+
         if not stored.is_file():
             errors.append({"path": str(orig), "error": f"Backup file missing: {stored}"})
             continue
-        orig.parent.mkdir(parents=True, exist_ok=True)
-        if action == "move":
-            shutil.move(str(stored), str(orig))
-        else:
-            shutil.copy2(str(stored), str(orig))
-        restored.append(str(orig))
+
+        try:
+            orig.parent.mkdir(parents=True, exist_ok=True)
+            if action == "move":
+                if orig.exists():
+                    errors.append({
+                        "path": str(orig),
+                        "error": "Destination file already exists; refusing to overwrite newer file",
+                    })
+                    continue
+                shutil.move(str(stored), str(orig))
+            else:
+                tmp_restore = orig.parent / f".{orig.name}.restore_{os.getpid()}.tmp"
+                try:
+                    shutil.copy2(str(stored), str(tmp_restore))
+                    os.replace(str(tmp_restore), str(orig))
+                finally:
+                    tmp_restore.unlink(missing_ok=True)
+            restored.append(str(orig))
+        except OSError as exc:
+            errors.append({"path": str(orig), "error": f"Restore failed (file may be locked): {exc}"})
 
     manifest["rolled_back"] = len(errors) == 0
     manifest["rolled_back_at_utc"] = datetime.now(timezone.utc).isoformat()

@@ -2,4 +2,4 @@
 VRAM Texture Optimizer & VR Frame Profiler for Virt-A-Mate.
 """
 
-__version__ = "1.0.0"
+__version__ = "1.0.1"

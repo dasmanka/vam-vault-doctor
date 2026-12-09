@@ -10,6 +10,7 @@ from typing import Any
 
 from doctor.config import PLUGIN_SOURCE_PATH
 from doctor.quarantine import get_backup_root, make_batch_id, write_manifest
+from doctor.var_scanner import resolve_vam_root
 
 
 def _sha256(path: Path) -> str:
@@ -17,7 +18,7 @@ def _sha256(path: Path) -> str:
 
 
 def get_plugin_target_path(vam_dir: Path | str) -> Path:
-    return Path(vam_dir).resolve() / "Custom" / "Scripts" / "FrameGuard" / "FrameGuardHUD.cs"
+    return resolve_vam_root(vam_dir) / "Custom" / "Scripts" / "FrameGuard" / "FrameGuardHUD.cs"
 
 
 def get_plugin_status(vam_dir: Path | str, *, source_path: Path = PLUGIN_SOURCE_PATH) -> dict[str, Any]:
@@ -48,7 +49,7 @@ def install_frameguard_plugin(
     if not source_path.is_file():
         raise FileNotFoundError(f"Bundled plugin not found: {source_path}")
 
-    root = Path(vam_dir).resolve()
+    root = resolve_vam_root(vam_dir)
     if not root.is_dir():
         raise FileNotFoundError(f"VaM directory not found: {root}")
 
@@ -63,7 +64,7 @@ def install_frameguard_plugin(
 
 def uninstall_frameguard_plugin(vam_dir: Path | str) -> dict[str, Any]:
     """Safely archive and remove FrameGuardHUD.cs from <VaM_Dir>/Custom/Scripts/FrameGuard/."""
-    root = Path(vam_dir).resolve()
+    root = resolve_vam_root(vam_dir)
     target = get_plugin_target_path(root)
     if not target.is_file():
         return {"installed": False, "action": "not_installed", "target_path": str(target)}

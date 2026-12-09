@@ -31,6 +31,7 @@ namespace VaMVaultDoctor
 
         private float _smoothedDelta = 0.016f;
         private float _sampleTimer = 0f;
+        private float _colliderSampleTimer = 6f;
         private int _activeAtoms = 0;
         private int _activeColliders = 0;
         private float _gfxMemMb = 0f;
@@ -238,6 +239,7 @@ namespace VaMVaultDoctor
             }
 
             _sampleTimer += dt;
+            _colliderSampleTimer += dt;
             if (_sampleTimer >= 0.5f)
             {
                 _sampleTimer = 0f;
@@ -260,12 +262,17 @@ namespace VaMVaultDoctor
             }
             catch { _activeAtoms = 0; }
 
-            try
+            // Sample full scene colliders only every 6 seconds to avoid VR frame-drop stutters.
+            if (_colliderSampleTimer >= 6f)
             {
-                Collider[] cols = UnityEngine.Object.FindObjectsOfType<Collider>();
-                _activeColliders = (cols != null) ? cols.Length : 0;
+                _colliderSampleTimer = 0f;
+                try
+                {
+                    Collider[] cols = UnityEngine.Object.FindObjectsOfType<Collider>();
+                    _activeColliders = (cols != null) ? cols.Length : 0;
+                }
+                catch { _activeColliders = 0; }
             }
-            catch { _activeColliders = 0; }
 
             try
             {

@@ -16,6 +16,51 @@ from doctor.config import BACKUP_DIR_NAME, QUARANTINE_DIR_NAME
 
 _VAR_ID_RE = re.compile(r"^([^.]+)\.(.+)\.(\d+|latest|min\d+)$", re.IGNORECASE)
 _EXCLUDED_DIR_NAMES = {BACKUP_DIR_NAME.lower(), QUARANTINE_DIR_NAME.lower()}
+_TRAILING_COMMA_RE = re.compile(r",\s*([}\]])")
+# Shared regex matching VaM .var references in .json/.vap files (spaces/parens + optional '/' after ':').
+VAR_REF_RE = re.compile(
+    r'(?P<ref>(?P<creator>[^./\\:"\r\n,\{\}\[\]]+)\.(?P<pkg>[^/\\:"\r\n,\{\}\[\]]+)\.(?P<ver>\d+|latest|min\d+)):(?P<sep>[/\\]?)(?=[A-Za-z_])',
+    re.IGNORECASE,
+)
+
+
+def loads_tolerant_json(text: str) -> Any:
+    """Parse standard JSON, falling back to VaM SimpleJSON trailing-comma cleanup."""
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        cleaned = _TRAILING_COMMA_RE.sub(r"\1", text)
+        return json.loads(cleaned)
+
+
+def resolve_vam_root(vam_dir: Path | str) -> Path:
+    """Resolve the true Virt-A-Mate root even if user selected AddonPackages/ directly."""
+    root = Path(vam_dir).resolve()
+    if root.name.lower() == "addonpackages" and not (root / "AddonPackages").is_dir():
+        return root.parent
+    return root
+
+
+def _collect_local_user_references(root: Path) -> set[str]:
+    """Collect base_id (creator.pkg, lower) referenced by local Saves/ and Custom/ .json/.vap files."""
+    refs: set[str] = set()
+    for base in (root / "Saves", root / "Custom"):
+        if not base.is_dir():
+            continue
+        for ext in ("*.json", "*.vap"):
+            for fp in base.rglob(ext):
+                try:
+                    if not fp.is_file() or fp.stat().st_size > 32 * 1024 * 1024:
+                        continue
+                    text = fp.read_text(encoding="utf-8-sig", errors="ignore")
+                except OSError:
+                    continue
+                for m in VAR_REF_RE.finditer(text):
+                    c = m.group("creator").strip()
+                    p = m.group("pkg").strip()
+                    if c and p:
+                        refs.add(f"{c}.{p}".lower())
+    return refs
 
 
 @dataclass
@@ -32,6 +77,7 @@ class VarPackageInfo:
     dependencies: list[str] = field(default_factory=list)
     content_count: int = 0
     has_scenes: bool = False
+    has_plugins: bool = False
 
 
 @dataclass
@@ -110,17 +156,20 @@ def _read_single_var(var_path: Path, addon_dir: Path) -> tuple[VarPackageInfo | 
     deps: set[str] = set()
     content_count = 0
     has_scenes = False
+    has_plugins = False
 
     try:
         with zipfile.ZipFile(var_path, "r") as zf:
             names = zf.namelist()
             content_count = len(names)
-            has_scenes = any(n.lower().endswith(".json") and "saves/scene/" in n.lower() for n in names)
+            lower_names = [n.lower() for n in names]
+            has_scenes = any(n.endswith(".json") and "saves/scene/" in n for n in lower_names)
+            has_plugins = any(n.endswith((".cs", ".cslist")) for n in lower_names)
             meta_name = next((n for n in names if n.lower() == "meta.json"), None)
             if meta_name is not None:
                 raw_bytes = zf.read(meta_name)
                 text = raw_bytes.decode("utf-8-sig", errors="replace")
-                meta = json.loads(text)
+                meta = loads_tolerant_json(text)
                 if isinstance(meta, dict):
                     meta_creator = str(meta.get("creatorName") or "").strip()
                     meta_pkg = str(meta.get("packageName") or "").strip()
@@ -150,17 +199,13 @@ def _read_single_var(var_path: Path, addon_dir: Path) -> tuple[VarPackageInfo | 
         dependencies=sorted(deps),
         content_count=content_count,
         has_scenes=has_scenes,
+        has_plugins=has_plugins,
     ), None
 
 
 def resolve_addon_packages_dir(vam_dir: Path | str) -> Path:
-    root = Path(vam_dir)
-    candidate = root / "AddonPackages"
-    if candidate.is_dir():
-        return candidate
-    if root.name.lower() == "addonpackages" and root.is_dir():
-        return root
-    return candidate
+    root = resolve_vam_root(vam_dir)
+    return root / "AddonPackages"
 
 
 def build_hub_search_url(base_id: str) -> str:
@@ -192,7 +237,7 @@ def _is_dependency_satisfied(
 def scan_vam_library(vam_dir: Path | str) -> dict[str, Any]:
     """Scan AddonPackages/*.var without extracting archives to disk."""
     started = time.perf_counter()
-    root = Path(vam_dir)
+    root = resolve_vam_root(vam_dir)
     addon_dir = resolve_addon_packages_dir(root)
 
     if not addon_dir.is_dir():
@@ -255,7 +300,7 @@ def scan_vam_library(vam_dir: Path | str) -> dict[str, Any]:
     duplicates.sort(key=lambda d: d.reclaimable_bytes, reverse=True)
 
     missing_map: dict[str, set[str]] = defaultdict(set)
-    referenced_bases: set[str] = set()
+    referenced_bases: set[str] = _collect_local_user_references(root)
     for pkg in packages:
         for dep_id in pkg.dependencies:
             c, p_name, _, _ = parse_var_identifier(dep_id)
@@ -291,7 +336,7 @@ def scan_vam_library(vam_dir: Path | str) -> dict[str, Any]:
             "size_bytes": p.size_bytes,
         }
         for p in packages
-        if not p.has_scenes and p.base_id.lower() not in referenced_bases
+        if not p.has_scenes and not p.has_plugins and p.base_id.lower() not in referenced_bases
     ]
 
     elapsed_ms = round((time.perf_counter() - started) * 1000, 1)
